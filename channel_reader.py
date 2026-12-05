@@ -1,6 +1,6 @@
 """
 channel_reader.py — scraping https://t.me/s/{channel}
-Только stdlib: re + html (NO beautifulsoup, NO telethon)
+Без Telethon/BeautifulSoup: только регулярные выражения + html (плюс httpx).
 """
 import asyncio
 import html as html_stdlib
@@ -57,7 +57,7 @@ def _scrape(html: str, username: str) -> list[Post]:
         html
     )
     if not title_m:
-        title_m = re.search(r'<title>([^<]+)</title>', html)
+        title_m = re.search(r"<title>([^<]+)</title>", html)
     channel_title = html_stdlib.unescape(title_m.group(1).strip()) if title_m else username
 
     posts: list[Post] = []
