@@ -52,7 +52,15 @@ async def main():
                       args=[bot, db], id="interval_digest")
 
     scheduler.start()
-    logger.info("Bot started. Model: %s", settings.GEMINI_MODEL)
+
+    # ⚠️ Было: settings.GEMINI_MODEL → AttributeError
+    # ✅ Стало: используем существующие поля LLM_PROVIDER / LLM_MODEL
+    logger.info(
+        "Bot started. Provider: %s, Model: %s, Fallback: %s",
+        settings.LLM_PROVIDER,
+        settings.LLM_MODEL,
+        settings.LLM_FALLBACK_MODEL,
+    )
 
     try:
         await dp.start_polling(bot, db=db, scheduler=scheduler)
