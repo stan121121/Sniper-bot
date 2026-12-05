@@ -1,6 +1,13 @@
 """
 channel_reader.py — scraping https://t.me/s/{channel}
-Только stdlib: re + html (NO beautifulsoup, NO telethon)
+Парсинг только на stdlib (re + html), HTTP через httpx. Без beautifulsoup/telethon.
+
+Изменения:
+  - Парсер режет страницу на блоки сообщений по data-post и разбирает каждый блок.
+    Раньше data-post искался по username в нижнем регистре, и посты каналов
+    с заглавными буквами в имени (напр. RBC_news) молча терялись.
+  - Текст берётся из js-message_text, а не из превью ответа (reply).
+  - Удалены get_telethon_client / _DummyClient и неиспользуемый параметр client.
 """
 import asyncio
 import html as html_stdlib
@@ -8,8 +15,10 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
+from typing import Optional
 
 import httpx
+
 from config import settings
 
 logger = logging.getLogger(__name__)
@@ -38,6 +47,29 @@ class Post:
 
 # ── Regex-парсер ─────────────────────────────────────────────────
 
+# Открывающий тег сообщения: <div class="tgme_widget_message ..." data-post="chan/123" ...>
+_MSG_OPEN_RE = re.compile(r'<div\b[^>]*\bdata-post="([^"/]+)/(\d+)"[^>]*>', re.I)
+_MSG_CLASS_RE = re.compile(r'class="(?:[^"]*\s)?tgme_widget_message(?:\s[^"]*)?"', re.I)
+
+# Основной текст поста (у превью ответа класс js-message_reply_text — он не подходит)
+_TEXT_MAIN_RE = re.compile(
+    r'<div[^>]*class="[^"]*\bjs-message_text\b[^"]*"[^>]*>(.*?)</div>', re.S | re.I
+)
+_TEXT_ANY_RE = re.compile(
+    r'<div[^>]*class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', re.S | re.I
+)
+
+_TIME_RE = re.compile(
+    r'tgme_widget_message_date[^>]*>\s*<time[^>]*\bdatetime="([^"]+)"', re.S | re.I
+)
+_TIME_ANY_RE = re.compile(r'<time[^>]*\bdatetime="([^"]+)"', re.I)
+
+_TITLE_RE = re.compile(
+    r'class="tgme_channel_info_header_title[^"]*"[^>]*>\s*<span[^>]*>([^<]+)</span>'
+)
+_TITLE_FALLBACK_RE = re.compile(r"<title>([^<]+)</title>")
+
+
 def _strip_tags(s: str) -> str:
     s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
     s = re.sub(r"<[^>]+>", "", s)
@@ -51,62 +83,43 @@ def _parse_dt(iso: str) -> datetime:
         return datetime.now(timezone.utc)
 
 
-def _scrape(html: str, username: str) -> list[Post]:
-    title_m = re.search(
-        r'class="tgme_channel_info_header_title[^"]*"[^>]*>\s*<span[^>]*>([^<]+)</span>',
-        html
-    )
-    if not title_m:
-        title_m = re.search(r'<title>([^<]+)</title>', html)
-    channel_title = html_stdlib.unescape(title_m.group(1).strip()) if title_m else username
+def _channel_title(html: str, username: str) -> str:
+    m = _TITLE_RE.search(html) or _TITLE_FALLBACK_RE.search(html)
+    return html_stdlib.unescape(m.group(1).strip()) if m else username
 
-    posts: list[Post] = []
-    post_ids_urls = re.findall(
-        r'href="(https://t\.me/' + re.escape(username) + r'/(\d+))"',
-        html, re.I
-    )
-    if not post_ids_urls:
-        logger.debug("@%s: no post links found", username)
+
+def _scrape(html: str, username: str) -> list[Post]:
+    channel_title = _channel_title(html, username)
+
+    starts: list[tuple[int, str, int]] = []
+    for m in _MSG_OPEN_RE.finditer(html):
+        if _MSG_CLASS_RE.search(m.group(0)):
+            starts.append((m.start(), m.group(1), int(m.group(2))))
+
+    if not starts:
+        logger.debug("@%s: no messages found", username)
         return []
 
+    posts: list[Post] = []
     seen_ids: set[int] = set()
-    unique_posts = []
-    for url, pid_str in post_ids_urls:
-        pid = int(pid_str)
-        if pid not in seen_ids:
-            seen_ids.add(pid)
-            unique_posts.append((url, pid))
 
-    for post_url, post_id in unique_posts:
-        dt_pattern = re.escape(post_url) + r'"[^>]*>\s*<time[^>]+datetime="([^"]+)"'
-        dt_m = re.search(dt_pattern, html)
-        if not dt_m:
-            idx = html.find(post_url)
-            snippet = html[max(0, idx-50):idx+300]
-            dt_m2 = re.search(r'datetime="([^"]+)"', snippet)
-            post_date = _parse_dt(dt_m2.group(1)) if dt_m2 else datetime.now(timezone.utc)
-        else:
-            post_date = _parse_dt(dt_m.group(1))
-
-        idx = html.find(post_url)
-        if idx == -1:
+    for n, (pos, chan, post_id) in enumerate(starts):
+        if post_id in seen_ids:
             continue
-        start_marker = f'data-post="{username}/{post_id}"'
-        start_idx = html.rfind(start_marker, 0, idx)
-        if start_idx == -1:
-            continue
-        block = html[start_idx:idx]
+        seen_ids.add(post_id)
 
-        text_m = re.search(
-            r'class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>',
-            block, re.S | re.I
-        )
+        end = starts[n + 1][0] if n + 1 < len(starts) else len(html)
+        block = html[pos:end]
+
+        text_m = _TEXT_MAIN_RE.search(block) or _TEXT_ANY_RE.search(block)
         if not text_m:
-            continue
-
+            continue  # пост без текста (только медиа)
         text = _strip_tags(text_m.group(1))
         if not text:
             continue
+
+        dt_m = _TIME_RE.search(block) or _TIME_ANY_RE.search(block)
+        post_date = _parse_dt(dt_m.group(1)) if dt_m else datetime.now(timezone.utc)
 
         posts.append(Post(
             id=post_id,
@@ -114,7 +127,8 @@ def _scrape(html: str, username: str) -> list[Post]:
             channel_title=channel_title,
             text=text[:1000],
             date=post_date,
-            url=post_url,
+            # регистр в URL берём из самой страницы
+            url=f"https://t.me/{chan}/{post_id}",
         ))
 
     logger.debug("@%s: scraped %d posts", username, len(posts))
@@ -126,8 +140,8 @@ def _scrape(html: str, username: str) -> list[Post]:
 async def fetch_channel_posts(
     channel_username: str,
     limit: int = 20,
-    since_hours: int = None,
-    http_client: httpx.AsyncClient = None,
+    since_hours: Optional[float] = None,
+    http_client: Optional[httpx.AsyncClient] = None,
 ) -> list[Post]:
     url = TG_URL.format(username=channel_username)
     min_date = (
@@ -162,9 +176,8 @@ async def fetch_channel_posts(
 
 async def fetch_all_user_channels(
     channels: list[str],
-    limit_per_channel: int = None,
-    since_hours: int = None,
-    client=None,
+    limit_per_channel: Optional[int] = None,
+    since_hours: Optional[float] = None,
 ) -> list[Post]:
     limit = limit_per_channel or settings.POSTS_PER_CHANNEL
     all_posts: list[Post] = []
@@ -178,11 +191,3 @@ async def fetch_all_user_channels(
             await asyncio.sleep(0.4)
     all_posts.sort(key=lambda p: p.date, reverse=True)
     return all_posts
-
-
-async def get_telethon_client():
-    return _DummyClient()
-
-
-class _DummyClient:
-    async def disconnect(self): pass
