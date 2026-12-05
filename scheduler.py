@@ -6,6 +6,9 @@ scheduler.py — тик каждую минуту.
   - В format_digest_message больше не передаётся day_summary.
   - В log_digest больше не пишется summary.
   - Веб-новости по-прежнему отключены.
+  - send_user_digest теперь ПУБЛИЧНАЯ функция (было _send_user_digest)
+    и возвращает True, если дайджест был отправлен, False — если отправлять
+    было нечего (используется в /digest для ответа пользователю).
 """
 import asyncio
 import logging
@@ -40,8 +43,8 @@ async def tick(bot: Bot, db: Database):
     for i, uid in enumerate(user_ids):
         channels = await db.get_user_channels(uid)
         try:
-            await _send_user_digest(bot, db, None, uid, channels,
-                                    settings.DEFAULT_DIGEST_INTERVAL_HOURS)
+            await send_user_digest(bot, db, None, uid, channels,
+                                   settings.DEFAULT_DIGEST_INTERVAL_HOURS)
         except TelegramForbiddenError:
             logger.warning("User %d blocked bot", uid)
         except Exception as e:
@@ -62,8 +65,8 @@ async def run_digest(bot: Bot, db: Database):
         if not channels:
             continue
         try:
-            await _send_user_digest(bot, db, None, uid, channels,
-                                    settings.DEFAULT_DIGEST_INTERVAL_HOURS)
+            await send_user_digest(bot, db, None, uid, channels,
+                                   settings.DEFAULT_DIGEST_INTERVAL_HOURS)
         except Exception as e:
             logger.error("Interval digest uid=%d: %s", uid, e)
 
@@ -71,7 +74,14 @@ async def run_digest(bot: Bot, db: Database):
             await asyncio.sleep(1.5)
 
 
-async def _send_user_digest(bot, db, client, user_id, channels, since_hours):
+async def send_user_digest(bot, db, client, user_id, channels, since_hours) -> bool:
+    """
+    Собрать и отправить дайджест пользователю.
+
+    Возвращает True, если сообщение отправлено (включая случай с ошибкой LLM,
+    когда текст с пояснением всё же доходит до пользователя),
+    False — если отправлять было нечего.
+    """
     # 1. Telegram-каналы
     tg_items, tg_error = [], None
     if channels:
@@ -102,7 +112,7 @@ async def _send_user_digest(bot, db, client, user_id, channels, since_hours):
 
     if not all_items and not api_error:
         logger.info("User %d: nothing to send.", user_id)
-        return
+        return False
 
     # 3. Отправка
     msg = format_digest_message(
@@ -126,6 +136,7 @@ async def _send_user_digest(bot, db, client, user_id, channels, since_hours):
     await db.log_digest(user_id, len(all_items))
     logger.info("User %d: sent %d items (tg=%d).",
                 user_id, len(all_items), len(tg_items))
+    return True
 
 
 def _split_message(text: str, limit: int = 4000) -> list[str]:
