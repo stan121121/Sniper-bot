@@ -98,11 +98,17 @@ def _extract_json_array(raw: str) -> list[dict]:
         data = json.loads(cleaned)
         if isinstance(data, list):
             return [d for d in data if isinstance(d, dict)]
+        
         if isinstance(data, dict):
-            return [data]
+            # ИСПРАВЛЕНИЕ: если LLM вернула объект {"items": [...]} или {"news": [...]}
+            for key, val in data.items():
+                if isinstance(val, list) and (not val or isinstance(val[0], dict)):
+                    return [d for d in val if isinstance(d, dict)]
+            return [data] # Если внутри не нашлось списка, считаем что это один объект
     except json.JSONDecodeError:
         pass
 
+    # Fallback: ручной поиск объектов { ... }
     items = []
     depth = 0
     start = None
@@ -256,18 +262,22 @@ _SYSTEM_PROMPT = (
     "3. FILTERING. Discard ads, memes, weather, sports without context.\n"
     "4. PRIORITIES: AI/Tech, Business, Economics, Politics, Regulations, Analysis.\n"
     "5. LANGUAGE: ALL text field VALUES must be in RUSSIAN.\n"
-    "6. FORMAT: STRICTLY a JSON array of objects.\n\n"
+    "6. FORMAT: STRICTLY a JSON object with a single key 'items' containing an array of objects.\n\n"
     "Schema:\n"
     "{\n"
-    '  "title": "up to 80 chars, RUSSIAN",\n'
-    '  "summary": "1-2 sentences, RUSSIAN",\n'
-    '  "why": "1 sentence, RUSSIAN",\n'
-    '  "framing": "differences, RUSSIAN or empty",\n'
-    '  "importance": 1-10,\n'
-    '  "channel": "@channel1, @channel2",\n'
-    '  "url": "link or empty"\n'
+    '  "items": [\n'
+    "    {\n"
+    '      "title": "up to 80 chars, RUSSIAN",\n'
+    '      "summary": "1-2 sentences, RUSSIAN",\n'
+    '      "why": "1 sentence, RUSSIAN",\n'
+    '      "framing": "differences, RUSSIAN or empty",\n'
+    '      "importance": 1-10,\n'
+    '      "channel": "@channel1, @channel2",\n'
+    '      "url": "link or empty"\n'
+    "    }\n"
+    "  ]\n"
     "}\n\n"
-    "Return no more than the requested number of items. If all garbage, return []."
+    "Return no more than the requested number of items. If all garbage, return {\"items\": []}."
 )
 
 
@@ -284,7 +294,7 @@ async def summarize_posts(posts) -> tuple[list[DigestItem], Optional[str]]:
 
     user = (
         f"Analyze {len(posts)} posts. Select up to {settings.MAX_NEWS_IN_DIGEST} most important.\n"
-        "REMINDER: all text values in Russian.\n\n"
+        "REMINDER: all text values in Russian. Return a JSON object with key 'items'.\n\n"
         f"Posts:\n{_fmt_posts(posts)}\n\nJSON:"
     )
 
@@ -292,6 +302,10 @@ async def summarize_posts(posts) -> tuple[list[DigestItem], Optional[str]]:
 
     try:
         raw = await _llm(_SYSTEM_PROMPT, user, max_tokens=max_tokens, json_mode=True)
+        
+        # Отладочный лог (можете убрать потом)
+        logger.info("RAW LLM RESPONSE (first 300 chars): %r", raw[:300])
+        
         data = _extract_json_array(raw)
 
         items = []
@@ -309,6 +323,9 @@ async def summarize_posts(posts) -> tuple[list[DigestItem], Optional[str]]:
                 ))
             except (ValueError, TypeError):
                 pass
+
+        # Фильтруем пустышки, если LLM вернула мусор
+        items = [i for i in items if i.title and i.summary]
 
         items.sort(key=lambda x: x.importance, reverse=True)
         logger.info("TG digest: %d items (from %d posts)", len(items), len(posts))
