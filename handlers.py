@@ -1,7 +1,15 @@
 """
 handlers.py — все команды бота.
-Кеширование статей УДАЛЕНО: нет кнопки «Кеш статей», команд /cache, /clearcache.
-Добавлена команда /resetseen для сброса истории просмотренных постов.
+
+Изменения:
+  - Кеширование статей УДАЛЕНО: нет кнопки «Кеш статей», команд /cache, /clearcache.
+  - Добавлена команда /resetseen для сброса истории просмотренных постов.
+  - Текст /start приведён в соответствие с реальностью: провайдер берётся
+    из настроек, упоминание удалённого «Итога дня» убрано.
+  - /digest больше не молчит: предупреждает при пустом списке каналов
+    и сообщает, если новых постов не нашлось.
+  - FSM-диалоги добавления канала/расписания игнорируют сообщения-команды
+    (начинающиеся с "/"), чтобы случайный ввод не ломал состояние.
 """
 import logging
 import re
@@ -13,7 +21,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove
 
 from config import settings
-from scheduler import _send_user_digest
+from scheduler import send_user_digest
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -79,10 +87,10 @@ def main_kb():
 async def cmd_start(message: Message, db):
     await db.upsert_user(message.from_user.id, message.from_user.username)
     await message.answer(
-        "👋 Привет! Я новостной дайджест-бот на Gemini.\n\n"
+        "👋 Привет! Я бот персональных новостных дайджестов.\n\n"
         "<b>Что умею:</b>\n"
-        "📱 Читать твои Telegram-каналы\n"
-        "📊 Делать <b>Итог дня</b>\n"
+        "📱 Читать твои публичные Telegram-каналы\n"
+        "🧠 Выделять главное с помощью нейросети\n"
         f"⏰ Присылать дайджест в нужное время ({_TZ_LABEL})\n\n"
         "Начни с /add чтобы добавить каналы,\n"
         "затем /schedule чтобы задать время дайджеста.",
@@ -145,7 +153,9 @@ async def cmd_add_start(message: Message, state: FSMContext, db):
     )
 
 
-@router.message(AddChannel.waiting)
+# Сообщения-команды (начинаются с "/") не обрабатываем как ввод канала —
+# они должны попасть в свои обработчики команд.
+@router.message(AddChannel.waiting, ~F.text.startswith("/"))
 async def cmd_add_input(message: Message, state: FSMContext, db):
     await state.clear()
     await _do_add(message, message.text.strip(), db=db)
@@ -238,7 +248,7 @@ async def cmd_schedule_add(message: Message, state: FSMContext, db):
         parse_mode="HTML", reply_markup=ReplyKeyboardRemove())
 
 
-@router.message(AddSchedule.waiting)
+@router.message(AddSchedule.waiting, ~F.text.startswith("/"))
 async def cmd_schedule_input(message: Message, state: FSMContext, db):
     await state.clear()
     t = parse_time(message.text.strip())
@@ -282,14 +292,27 @@ async def cmd_unschedule(message: Message, db):
 @router.message(F.text == "📰 Дайджест сейчас")
 async def cmd_digest_now(message: Message, db):
     channels = await db.get_user_channels(message.from_user.id)
+    if not channels:
+        await message.answer(
+            "📭 Каналов нет — дайджест нечего собирать.\n"
+            "Добавь каналы командой /add.",
+            reply_markup=main_kb())
+        return
+
     await message.answer("⏳ Собираю новости (10–30 сек)...")
     try:
-        await _send_user_digest(
+        sent = await send_user_digest(
             bot=message.bot, db=db, client=None,
             user_id=message.from_user.id,
             channels=channels,
             since_hours=settings.DEFAULT_DIGEST_INTERVAL_HOURS,
         )
+        if not sent:
+            await message.answer(
+                f"📭 Новых постов не найдено за последние "
+                f"{settings.DEFAULT_DIGEST_INTERVAL_HOURS} час(а).\n"
+                "Хочешь увидеть всё заново — набери /resetseen.",
+                reply_markup=main_kb())
     except Exception as e:
         logger.error("Manual digest: %s", e)
         await message.answer(
