@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 _client = AsyncOpenAI(
     api_key=settings.get_api_key(),
     base_url=settings.get_base_url(),
-    default_headers={"HTTP-Referer": "https://github.com/your-bot", "X-Title": "News Digest Bot"} 
+    default_headers={"HTTP-Referer": "https://github.com/your-bot", "X-Title": "News Digest Bot"}
     if settings.LLM_PROVIDER == "openrouter" else None,
 )
 
@@ -62,6 +62,7 @@ _VARIATION_RE = re.compile(r"[\ufe00-\ufe0f]")
 _EMOJI_RE = re.compile(r"[\U00010000-\U0010ffff]")
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
+
 def _clean_text(text: str) -> str:
     if not text:
         return ""
@@ -73,6 +74,7 @@ def _clean_text(text: str) -> str:
     text = text.replace('"', "'").replace("\\", "").replace("\u00a0", " ")
     text = re.sub(r"\s+", " ", text)
     return text.strip()
+
 
 def _is_clean_enough(text: str) -> bool:
     if not text or len(text) < 30:
@@ -131,6 +133,7 @@ def _extract_json_array(raw: str) -> list[dict]:
     if items:
         logger.info("Recovered %d objects from partial JSON", len(items))
     return items
+
 
 def _repair_json_chunk(chunk: str) -> str:
     fixed = re.sub(r"(?<![\\])'", '"', chunk)
@@ -327,21 +330,24 @@ async def summarize_posts(posts) -> tuple[list[DigestItem], Optional[str]]:
 def _he(t: str) -> str:
     return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
+
 _IMP_EMOJI = {10: "🔴", 9: "🔴", 8: "🟠", 7: "🟠", 6: "🟡", 5: "🟡"}
+
 
 def _item_html(item: DigestItem) -> str:
     emoji = _IMP_EMOJI.get(item.importance, "🟢")
     icon = "🌐" if item.source_type == "web" else "📣"
     link = f' | <a href="{item.url}">Читать →</a>' if item.url else ""
 
-    block = f'{emoji} <b>{_he(item.title)}</b>\n'
-    block += f'{_he(item.summary)}\n'
+    block = f"{emoji} <b>{_he(item.title)}</b>\n"
+    block += f"{_he(item.summary)}\n"
     if item.why:
-        block += f'<b>Почему важно:</b> {_he(item.why)}\n'
+        block += f"<b>Почему важно:</b> {_he(item.why)}\n"
     if item.framing:
-        block += f'<b>Разные взгляды:</b> <i>{_he(item.framing)}</i>\n'
-    block += f'<i>{icon} {_he(item.channel)}</i>{link}\n'
+        block += f"<b>Разные взгляды:</b> <i>{_he(item.framing)}</i>\n"
+    block += f"<i>{icon} {_he(item.channel)}</i>{link}\n"
     return block
+
 
 def format_digest_message(
     tg_items: list[DigestItem],
