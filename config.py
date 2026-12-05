@@ -1,20 +1,30 @@
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    # Railway/Heroku подкидывают кучу системных переменных (RAILWAY_*),
+    # поэтому extra="ignore", иначе валидация упадёт.
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
     # Telegram
     BOT_TOKEN: str
 
     # ── LLM Provider (выбор провайдера и модели) ──────────────────
     # Допустимые значения: "gemini", "deepseek", "qwen", "openrouter"
-    LLM_PROVIDER: str = "gemini"
+    LLM_PROVIDER: str = "deepseek"
 
     # Название основной модели (зависит от провайдера)
-    # Примеры: "gemini-3.8-flash", "deepseek-flash", "qwen-max", "deepseek/deepseek-v4-flash"
-    LLM_MODEL: str = "gemini-3.8-flash"
-    
-    # Резервная модель (для fallback при 503/429)
-    LLM_FALLBACK_MODEL: str = "gemini-3.1-flash-lite"
+    # DeepSeek: "deepseek-chat" (V3, быстрый и дешёвый) / "deepseek-reasoner" (R1)
+    LLM_MODEL: str = "deepseek-chat"
+
+    # Резервная модель (для fallback при 503/429).
+    # Если совпадает с LLM_MODEL — fallback-ветка просто пропускается.
+    LLM_FALLBACK_MODEL: str = "deepseek-chat"
 
     # ── API Ключи (используется только ключ выбранного провайдера) ──
     GEMINI_API_KEY: str = ""
@@ -42,10 +52,6 @@ class Settings(BaseSettings):
     INCLUDE_WEB_NEWS: bool = False
     WEB_NEWS_TOPIC: str = "главные мировые и российские новости дня"
 
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-
     # ── Хелперы для получения конфигурации провайдера ────────────
     def get_api_key(self) -> str:
         mapping = {
@@ -56,7 +62,10 @@ class Settings(BaseSettings):
         }
         key = mapping.get(self.LLM_PROVIDER.lower(), "")
         if not key:
-            raise ValueError(f"API key для провайдера '{self.LLM_PROVIDER}' не задан.")
+            raise ValueError(
+                f"API key для провайдера '{self.LLM_PROVIDER}' не задан. "
+                f"Установи {self.LLM_PROVIDER.upper()}_API_KEY."
+            )
         return key
 
     def get_base_url(self) -> str:
