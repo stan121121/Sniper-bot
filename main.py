@@ -53,8 +53,6 @@ async def main():
 
     scheduler.start()
 
-    # ⚠️ Было: settings.GEMINI_MODEL → AttributeError
-    # ✅ Стало: используем существующие поля LLM_PROVIDER / LLM_MODEL
     logger.info(
         "Bot started. Provider: %s, Model: %s, Fallback: %s",
         settings.LLM_PROVIDER,
